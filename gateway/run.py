@@ -1083,9 +1083,23 @@ def _resolve_runtime_agent_kwargs() -> dict:
     try:
         runtime = resolve_runtime_provider()
     except AuthError as auth_exc:
-        # Primary provider auth failed (expired token, revoked key, etc.).
-        # Try the fallback provider chain before raising.
-        logger.warning("Primary provider auth failed: %s — trying fallback", auth_exc)
+        # An AuthError from credential resolution covers two very different
+        # failure modes: a genuine credential problem (expired/revoked/missing
+        # token → re-auth required, ``relogin_required=True``) and a transient
+        # upstream condition that a perfectly valid credential simply hit — a
+        # 429 usage-limit / rate-limit or a 5xx, which carry
+        # ``relogin_required=False``. Logging both as "auth failed" tells
+        # operators to re-run `hermes auth` on tokens that are actually fine
+        # (see #32790). Branch the wording on the structured hint.
+        if getattr(auth_exc, "relogin_required", False):
+            logger.warning(
+                "Primary provider auth failed: %s — trying fallback", auth_exc
+            )
+        else:
+            logger.warning(
+                "Primary provider unavailable (transient/rate-limit): %s — trying fallback",
+                auth_exc,
+            )
         fb_config = _try_resolve_fallback_provider()
         if fb_config is not None:
             return fb_config
@@ -1132,8 +1146,15 @@ def _try_resolve_fallback_provider() -> dict | None:
                     explicit_api_key=explicit_api_key,
                 )
                 logger.info(
+                    # Report the literal `provider` key from config, not the
+                    # resolved internal category. resolve_runtime_provider()
+                    # normalizes OpenAI-compatible providers (e.g. `ollama`) to
+                    # the generic `openrouter` runtime, so logging
+                    # runtime.get("provider") mislabels the operator-facing line
+                    # even though traffic correctly hits the configured endpoint
+                    # (see #32790).
                     "Fallback provider resolved: %s model=%s",
-                    runtime.get("provider"),
+                    entry.get("provider") or runtime.get("provider"),
                     entry.get("model"),
                 )
                 return {
