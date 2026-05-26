@@ -127,28 +127,26 @@ class TestStdioPidTracking:
             _orphan_stdio_pids.clear()
             _orphan_stdio_pids.add(fake_pid)
 
-        fake_sigkill = 9
-        monkeypatch.setattr(signal, "SIGKILL", fake_sigkill, raising=False)
-
-        # Post-#21561 the alive check routes through
-        # ``gateway.status._pid_exists`` (so it's safe on Windows — see
-        # bpo-14484). Return True so the SIGKILL escalation fires.
-        with patch("tools.mcp_tool.os.kill") as mock_kill, \
-             patch("gateway.status._pid_exists", return_value=True), \
+        # Post-#21561 the function delegates to
+        # ``tools.process_utils.terminate_process_tree`` (SIGTERM then
+        # SIGKILL) and ``tools.process_utils.pid_exists`` (alive check).
+        with patch("tools.process_utils.terminate_process_tree") as mock_terminate, \
+             patch("tools.process_utils.pid_exists", return_value=True), \
              patch("tools.mcp_tool.time.sleep") as mock_sleep:
             _kill_orphaned_mcp_children()
 
-        # SIGTERM then SIGKILL; the alive check no longer touches os.kill.
-        mock_kill.assert_any_call(fake_pid, signal.SIGTERM)
-        mock_kill.assert_any_call(fake_pid, fake_sigkill)
-        assert mock_kill.call_count == 2
+        # Phase 1: graceful SIGTERM (force=False)
+        mock_terminate.assert_any_call(fake_pid, force=False)
+        # Phase 3: SIGKILL escalation (force=True) — pid_exists returned True
+        mock_terminate.assert_any_call(fake_pid, force=True)
+        assert mock_terminate.call_count == 2
         mock_sleep.assert_called_once_with(2)
 
         with _lock:
             assert fake_pid not in _orphan_stdio_pids
 
     def test_kill_orphaned_falls_back_without_sigkill(self, monkeypatch):
-        """Without SIGKILL, SIGTERM is used for both phases."""
+        """When process exits after SIGTERM, no SIGKILL escalation needed."""
         from tools.mcp_tool import (
             _kill_orphaned_mcp_children,
             _orphan_stdio_pids,
@@ -160,14 +158,14 @@ class TestStdioPidTracking:
             _orphan_stdio_pids.clear()
             _orphan_stdio_pids.add(fake_pid)
 
-        monkeypatch.delattr(signal, "SIGKILL", raising=False)
-
-        with patch("tools.mcp_tool.os.kill") as mock_kill, \
+        # pid_exists returns False → process already gone after SIGTERM
+        with patch("tools.process_utils.terminate_process_tree") as mock_terminate, \
+             patch("tools.process_utils.pid_exists", return_value=False), \
              patch("tools.mcp_tool.time.sleep") as mock_sleep:
             _kill_orphaned_mcp_children()
 
-        # SIGTERM phase, alive check raises (process gone), no escalation
-        mock_kill.assert_any_call(fake_pid, signal.SIGTERM)
+        # Only the graceful SIGTERM phase; no escalation
+        mock_terminate.assert_called_once_with(fake_pid, force=False)
         assert mock_sleep.called
 
         with _lock:

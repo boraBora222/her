@@ -825,30 +825,17 @@ class TestKillProcess:
         s.detached = True
         registry._running[s.id] = s
 
-        terminate_calls = []
-
-        class FakeProcess:
-            def __init__(self, pid):
-                self.pid = pid
-            def children(self, recursive=False):
-                return []
-            def terminate(self):
-                terminate_calls.append(("terminate", self.pid))
-
-        import psutil as _psutil
-
         try:
             # Post-#21561: liveness probe routes through
-            # ``ProcessRegistry._is_host_pid_alive`` (→
-            # ``gateway.status._pid_exists``), and the actual kill on POSIX
-            # routes through ``psutil.Process(pid).terminate()``. Neither
-            # touches ``os.kill`` directly. Mock both seams.
-            with patch("gateway.status._pid_exists", return_value=True), \
-                 patch.object(_psutil, "Process", side_effect=lambda pid: FakeProcess(pid)):
+            # ``ProcessRegistry._is_host_pid_alive`` →
+            # ``tools.process_utils.pid_exists``, and the actual kill
+            # delegates to ``tools.process_utils.terminate_process_tree``.
+            with patch("tools.process_utils.pid_exists", return_value=True), \
+                 patch("tools.process_utils.terminate_process_tree") as mock_terminate:
                 result = registry.kill_process(s.id)
 
             assert result["status"] == "killed"
-            assert ("terminate", 424242) in terminate_calls
+            mock_terminate.assert_called_once_with(424242, force=True)
         finally:
             registry._running.pop(s.id, None)
 
@@ -1025,7 +1012,7 @@ class TestTerminateHostPidWindows:
 
     def test_windows_invokes_taskkill_with_tree_and_force_flags(self, monkeypatch):
         """The Windows branch must shell out to ``taskkill /PID N /T /F``."""
-        from tools import process_registry as pr
+        from tools import process_utils as pu
 
         captured = {}
 
@@ -1034,10 +1021,17 @@ class TestTerminateHostPidWindows:
             captured["kwargs"] = kwargs
             return MagicMock(returncode=0, stderr="", stdout="")
 
-        monkeypatch.setattr(pr, "_IS_WINDOWS", True)
-        monkeypatch.setattr(pr.subprocess, "run", fake_run)
+        monkeypatch.setattr(pu, "_IS_WINDOWS", True)
+        monkeypatch.setattr(pu.subprocess, "run", fake_run)
+        # windows_hide_flags is only available on Windows installs
+        monkeypatch.setattr(
+            "hermes_cli._subprocess_compat.windows_hide_flags",
+            lambda: 0,
+            raising=False,
+        )
 
-        pr.ProcessRegistry._terminate_host_pid(12345)
+        from tools.process_registry import ProcessRegistry
+        ProcessRegistry._terminate_host_pid(12345)
 
         assert captured["args"][0] == "taskkill"
         assert "/PID" in captured["args"]
@@ -1047,8 +1041,8 @@ class TestTerminateHostPidWindows:
 
     def test_windows_falls_back_to_os_kill_when_taskkill_missing(self, monkeypatch):
         """If ``taskkill.exe`` is somehow unavailable, fall back to a bare
-        ``os.kill(pid, SIGTERM)`` so we at least try to kill the parent."""
-        from tools import process_registry as pr
+        ``os.kill(pid, SIGKILL)`` so we at least try to kill the parent."""
+        from tools import process_utils as pu
 
         kill_calls = []
 
@@ -1058,18 +1052,20 @@ class TestTerminateHostPidWindows:
         def fake_kill(pid, sig):
             kill_calls.append((pid, sig))
 
-        monkeypatch.setattr(pr, "_IS_WINDOWS", True)
-        monkeypatch.setattr(pr.subprocess, "run", fake_run)
-        monkeypatch.setattr(pr.os, "kill", fake_kill)
+        monkeypatch.setattr(pu, "_IS_WINDOWS", True)
+        monkeypatch.setattr(pu.subprocess, "run", fake_run)
+        monkeypatch.setattr(pu.os, "kill", fake_kill)
 
-        pr.ProcessRegistry._terminate_host_pid(12345)
+        from tools.process_registry import ProcessRegistry
+        ProcessRegistry._terminate_host_pid(12345)
 
-        assert kill_calls == [(12345, signal.SIGTERM)]
+        # force=True → _fallback_kill uses SIGKILL
+        assert kill_calls == [(12345, signal.SIGKILL)]
 
     def test_windows_does_not_call_psutil(self, monkeypatch):
         """The Windows branch must NOT exercise the psutil tree-walk
         (it's unreliable on Windows — see the function docstring)."""
-        from tools import process_registry as pr
+        from tools import process_utils as pu
         import psutil
 
         psutil_calls = []
@@ -1082,17 +1078,23 @@ class TestTerminateHostPidWindows:
                 psutil_calls.append(("children", recursive))
                 return []
 
-            def terminate(self):
-                psutil_calls.append(("terminate",))
+            def send_signal(self, sig):
+                psutil_calls.append(("send_signal", sig))
 
         def fake_run(args, **kwargs):
             return MagicMock(returncode=0, stderr="", stdout="")
 
-        monkeypatch.setattr(pr, "_IS_WINDOWS", True)
-        monkeypatch.setattr(pr.subprocess, "run", fake_run)
+        monkeypatch.setattr(pu, "_IS_WINDOWS", True)
+        monkeypatch.setattr(pu.subprocess, "run", fake_run)
+        monkeypatch.setattr(
+            "hermes_cli._subprocess_compat.windows_hide_flags",
+            lambda: 0,
+            raising=False,
+        )
         monkeypatch.setattr(psutil, "Process", _BoomProcess)
 
-        pr.ProcessRegistry._terminate_host_pid(12345)
+        from tools.process_registry import ProcessRegistry
+        ProcessRegistry._terminate_host_pid(12345)
 
         assert psutil_calls == [], (
             f"Windows branch must not touch psutil, but saw {psutil_calls!r}"
@@ -1103,7 +1105,7 @@ class TestTerminateHostPidPosix:
     """POSIX branch walks the tree via psutil and SIGTERMs children first."""
 
     def test_posix_walks_tree_and_terminates_children_then_parent(self, monkeypatch):
-        from tools import process_registry as pr
+        from tools import process_utils as pu
         import psutil
 
         terminate_order = []
@@ -1112,7 +1114,7 @@ class TestTerminateHostPidPosix:
             def __init__(self, pid):
                 self.pid = pid
 
-            def terminate(self):
+            def send_signal(self, sig):
                 terminate_order.append(self.pid)
 
         class _FakeParent:
@@ -1123,33 +1125,35 @@ class TestTerminateHostPidPosix:
                 assert recursive is True
                 return [_FakeChild(101), _FakeChild(102), _FakeChild(103)]
 
-            def terminate(self):
+            def send_signal(self, sig):
                 terminate_order.append(self.pid)
 
-        monkeypatch.setattr(pr, "_IS_WINDOWS", False)
+        monkeypatch.setattr(pu, "_IS_WINDOWS", False)
         monkeypatch.setattr(psutil, "Process", _FakeParent)
 
-        pr.ProcessRegistry._terminate_host_pid(12345)
+        from tools.process_registry import ProcessRegistry
+        ProcessRegistry._terminate_host_pid(12345)
 
         assert terminate_order == [101, 102, 103, 12345], (
             "Children must be terminated before the parent"
         )
 
     def test_posix_no_such_process_swallowed(self, monkeypatch):
-        from tools import process_registry as pr
+        from tools import process_utils as pu
         import psutil
 
         def boom(pid):
             raise psutil.NoSuchProcess(pid)
 
-        monkeypatch.setattr(pr, "_IS_WINDOWS", False)
+        monkeypatch.setattr(pu, "_IS_WINDOWS", False)
         monkeypatch.setattr(psutil, "Process", boom)
 
+        from tools.process_registry import ProcessRegistry
         # Must not raise.
-        pr.ProcessRegistry._terminate_host_pid(999999999)
+        ProcessRegistry._terminate_host_pid(999999999)
 
     def test_posix_oserror_falls_back_to_os_kill(self, monkeypatch):
-        from tools import process_registry as pr
+        from tools import process_utils as pu
         import psutil
 
         def boom(pid):
@@ -1160,10 +1164,12 @@ class TestTerminateHostPidPosix:
         def fake_kill(pid, sig):
             kill_calls.append((pid, sig))
 
-        monkeypatch.setattr(pr, "_IS_WINDOWS", False)
+        monkeypatch.setattr(pu, "_IS_WINDOWS", False)
         monkeypatch.setattr(psutil, "Process", boom)
-        monkeypatch.setattr(pr.os, "kill", fake_kill)
+        monkeypatch.setattr(pu.os, "kill", fake_kill)
 
-        pr.ProcessRegistry._terminate_host_pid(12345)
+        from tools.process_registry import ProcessRegistry
+        ProcessRegistry._terminate_host_pid(12345)
 
-        assert kill_calls == [(12345, signal.SIGTERM)]
+        # force=True → _fallback_kill uses SIGKILL
+        assert kill_calls == [(12345, signal.SIGKILL)]
