@@ -482,6 +482,7 @@ class TestRunDebugShare:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         with patch("hermes_cli.dump.run_dump"), \
              patch("hermes_cli.debug._sweep_expired_pastes", return_value=(0, 0)) as mock_sweep, \
@@ -500,6 +501,7 @@ class TestRunDebugShare:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         with patch("hermes_cli.dump.run_dump"), \
              patch(
@@ -537,6 +539,7 @@ class TestRunDebugShare:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         call_count = [0]
         uploaded_content = []
@@ -585,6 +588,7 @@ class TestRunDebugShare:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         uploaded_content = []
 
@@ -630,6 +634,7 @@ class TestRunDebugShare:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         call_count = [0]
         def _mock_upload(content, expiry_days=7):
@@ -654,6 +659,7 @@ class TestRunDebugShare:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         call_count = [0]
         def _mock_upload(content, expiry_days=7):
@@ -680,6 +686,7 @@ class TestRunDebugShare:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         with patch("hermes_cli.dump.run_dump"), \
              patch("hermes_cli.debug.upload_to_pastebin",
@@ -691,6 +698,49 @@ class TestRunDebugShare:
         out = capsys.readouterr()
         assert "all failed" in out.err
 
+
+
+    def test_share_aborts_on_user_decline(self, hermes_home, capsys, monkeypatch):
+        """When user declines the confirmation prompt, no upload occurs."""
+        from hermes_cli.debug import run_debug_share
+
+        args = MagicMock()
+        args.lines = 50
+        args.expire = 7
+        args.local = False
+        args.yes = False
+
+        # Simulate TTY for interactive prompt
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda _: "n")
+
+        with patch("hermes_cli.dump.run_dump"), \
+             patch("hermes_cli.debug.upload_to_pastebin") as mock_upload:
+            run_debug_share(args)
+
+        mock_upload.assert_not_called()
+        out = capsys.readouterr().out
+        assert "Aborted" in out
+
+    def test_share_skips_prompt_with_yes_flag(self, hermes_home, capsys):
+        """--yes flag skips the confirmation prompt and uploads directly."""
+        from hermes_cli.debug import run_debug_share
+
+        args = MagicMock()
+        args.lines = 50
+        args.expire = 7
+        args.local = False
+        args.yes = True
+
+        with patch("hermes_cli.dump.run_dump"), \
+             patch("hermes_cli.debug._sweep_expired_pastes", return_value=(0, 0)), \
+             patch("hermes_cli.debug.upload_to_pastebin",
+                    return_value="https://paste.rs/test"):
+            run_debug_share(args)
+
+        out = capsys.readouterr().out
+        assert "Debug report uploaded" in out
+        assert "Aborted" not in out
 
 # ---------------------------------------------------------------------------
 # Share-time redaction wiring + visible banner
@@ -728,6 +778,7 @@ class TestRunDebugShareRedaction:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
         args.no_redact = False
 
         captured: list[str] = []
@@ -758,6 +809,7 @@ class TestRunDebugShareRedaction:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
         args.no_redact = False
 
         captured: list[str] = []
@@ -786,6 +838,7 @@ class TestRunDebugShareRedaction:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
         args.no_redact = True
 
         captured: list[str] = []
@@ -1214,6 +1267,7 @@ class TestShareIncludesAutoDelete:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         with patch("hermes_cli.dump.run_dump"), \
              patch("hermes_cli.debug.upload_to_pastebin",
@@ -1236,6 +1290,7 @@ class TestShareIncludesAutoDelete:
         args.lines = 50
         args.expire = 7
         args.local = False
+        args.yes = True
 
         with patch("hermes_cli.dump.run_dump"), \
              patch("hermes_cli.debug.upload_to_pastebin",
@@ -1244,7 +1299,8 @@ class TestShareIncludesAutoDelete:
             run_debug_share(args)
 
         out = capsys.readouterr().out
-        assert "public paste service" in out
+        # Privacy notice warns about unredacted content
+        assert "UNREDACTED" in out
 
     def test_local_no_privacy_notice(self, hermes_home, capsys):
         from hermes_cli.debug import run_debug_share
@@ -1258,4 +1314,74 @@ class TestShareIncludesAutoDelete:
             run_debug_share(args)
 
         out = capsys.readouterr().out
-        assert "public paste service" not in out
+        # Should not show privacy warning in local mode
+        assert "UNREDACTED" not in out
+
+
+class TestNonInteractiveMode:
+    """Test non-interactive mode requires --yes flag."""
+
+    def test_non_interactive_requires_yes_flag(self, hermes_home, capsys, monkeypatch):
+        """Non-interactive mode (no TTY) should fail without --yes."""
+        from hermes_cli.debug import run_debug_share
+
+        # Simulate non-TTY environment
+        monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+
+        args = MagicMock()
+        args.lines = 50
+        args.expire = 7
+        args.local = False
+        args.yes = False
+
+        with patch("hermes_cli.dump.run_dump"):
+            with pytest.raises(SystemExit) as exc_info:
+                run_debug_share(args)
+
+        assert exc_info.value.code == 1
+        out = capsys.readouterr()
+        assert "Non-interactive mode requires --yes" in out.err
+        assert "personal data" in out.err
+
+    def test_non_interactive_with_yes_succeeds(self, hermes_home, capsys, monkeypatch):
+        """Non-interactive mode with --yes should proceed without prompting."""
+        from hermes_cli.debug import run_debug_share
+
+        # Simulate non-TTY environment
+        monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+
+        args = MagicMock()
+        args.lines = 50
+        args.expire = 7
+        args.local = False
+        args.yes = True
+
+        with patch("hermes_cli.dump.run_dump"), \
+             patch("hermes_cli.debug.upload_to_pastebin",
+                    return_value="https://paste.rs/test"):
+            run_debug_share(args)
+
+        out = capsys.readouterr().out
+        assert "https://paste.rs/test" in out
+
+    def test_privacy_notice_mentions_unredacted_pii(self, hermes_home, capsys):
+        """Privacy notice should explicitly warn about unredacted PII."""
+        from hermes_cli.debug import run_debug_share
+
+        args = MagicMock()
+        args.lines = 50
+        args.expire = 7
+        args.local = False
+        args.yes = True
+
+        with patch("hermes_cli.dump.run_dump"), \
+             patch("hermes_cli.debug.upload_to_pastebin",
+                    return_value="https://paste.rs/test"), \
+             patch("hermes_cli.debug._schedule_auto_delete"):
+            run_debug_share(args)
+
+        out = capsys.readouterr().out
+        # Privacy notice should mention that PII is NOT redacted
+        assert "UNREDACTED" in out
+        assert "display name" in out
+        assert "conversation content" in out or "messages" in out
