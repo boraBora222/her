@@ -518,11 +518,19 @@ class AIAgent:
                 parent_session_id=self._parent_session_id,
             )
             self._session_db_created = True
+            if self._session_db_failed:
+                self._session_db_failed = False
+                self._session_db_create_fail_count = 0
+                logger.info("Session DB creation recovered after %d failures",
+                            self._session_db_create_fail_count)
         except Exception as e:
             # Transient failure (e.g. SQLite lock). Keep _session_db alive —
             # _session_db_created stays False so next run_conversation() retries.
-            logger.warning(
-                "Session DB creation failed (will retry next turn): %s", e
+            self._session_db_create_fail_count += 1
+            self._session_db_failed = True
+            logger.error(
+                "Session DB creation failed (#%d consecutive): %s — %s",
+                self._session_db_create_fail_count, type(e).__name__, e,
             )
 
     def reset_session_state(self):
