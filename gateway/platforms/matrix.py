@@ -120,18 +120,32 @@ _STARTUP_GRACE_SECONDS = 5
 
 
 _E2EE_INSTALL_HINT = (
-    "Install with: pip install 'mautrix[encryption]'  (requires libolm C library)"
+    "Install with: pip install 'mautrix>=0.20' fresholm asyncpg aiosqlite"
 )
 
 
 def _check_e2ee_deps() -> bool:
-    """Return True if mautrix E2EE dependencies (python-olm) are available."""
+    """Return True if mautrix E2EE dependencies are available.
+
+    Checks for fresholm (Rust/vodozemac, preferred) or python-olm (legacy).
+    The fresholm import hook at the top of this module intercepts
+    ``import olm`` and redirects to fresholm, so
+    ``from mautrix.crypto import OlmMachine`` works with either backend.
+    """
     try:
         from mautrix.crypto import OlmMachine  # noqa: F401
 
         return True
     except (ImportError, AttributeError):
-        return False
+        # Fresholm import hook may not have run yet (e.g. early startup).
+        # Try installing it explicitly and retrying.
+        try:
+            import fresholm.import_hook  # noqa: F401
+            from mautrix.crypto import OlmMachine  # noqa: F401
+
+            return True
+        except (ImportError, AttributeError):
+            return False
 
 
 def check_matrix_requirements() -> bool:
@@ -150,7 +164,7 @@ def check_matrix_requirements() -> bool:
         import mautrix  # noqa: F401
     except ImportError:
         logger.warning(
-            "Matrix: mautrix not installed. Run: pip install 'mautrix[encryption]'"
+            "Matrix: mautrix not installed. Run: pip install 'mautrix>=0.20' fresholm"
         )
         return False
 
