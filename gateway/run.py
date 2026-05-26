@@ -3093,6 +3093,13 @@ class GatewayRunner:
                 if not messages:
                     path.unlink(missing_ok=True)
                     continue
+                # Ensure session row exists (may be missing after degraded run)
+                try:
+                    self._session_db.create_session(session_id, 'recovered')
+                except Exception:
+                    logger.warning("Recovery: create_session failed for %s, keeping %s",
+                                   session_id, path.name)
+                    continue
                 for msg in messages:
                     try:
                         self._session_db.append_message(
@@ -3600,6 +3607,26 @@ class GatewayRunner:
         """Best-effort cleanup for temporary or cached agent instances."""
         if agent is None:
             return
+        # Replay any pending JSONL fallback if state.db is now healthy
+        sid = getattr(agent, 'session_id', None)
+        if sid and not getattr(agent, '_session_db_failed', True):
+            fb_path = Path(_hermes_home) / "sessions" / f"{sid}.pending.jsonl"
+            if fb_path.exists():
+                try:
+                    with open(fb_path) as f:
+                        pending = [json.loads(line) for line in f if line.strip()]
+                    if pending and self._session_db:
+                        for msg in pending:
+                            self._session_db.append_message(
+                                session_id=sid,
+                                role=msg.get("role", "unknown"),
+                                content=msg.get("content"),
+                            )
+                        logger.info("Cleanup: %d messages replayed for session %s from %s",
+                                    len(pending), sid, fb_path)
+                    fb_path.unlink(missing_ok=True)
+                except Exception as e:
+                    logger.warning("Cleanup: could not replay %s: %s", fb_path, e)
         try:
             if hasattr(agent, "shutdown_memory_provider"):
                 # Pass the agent's own conversation transcript so memory

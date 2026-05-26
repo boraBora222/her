@@ -1249,6 +1249,19 @@ class AIAgent:
         self._session_messages = messages
         self._save_session_log(messages)
         self._flush_messages_to_session_db(messages, conversation_history)
+        # Write JSONL fallback if state.db persistence is degraded
+        if self._session_db_failed and messages:
+            try:
+                from hermes_constants import get_hermes_home
+                sid = getattr(self, 'session_id', 'unknown')
+                fb_dir = Path(get_hermes_home()) / "sessions"
+                fb_dir.mkdir(parents=True, exist_ok=True)
+                fb_path = fb_dir / f"{sid}.pending.jsonl"
+                with open(fb_path, "a") as f:
+                    for msg in messages:
+                        f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            except Exception as e:
+                logger.error("Fallback write failed: %s", e)
 
     def _drop_trailing_empty_response_scaffolding(self, messages: List[Dict]) -> None:
         """Remove private empty-response retry/failure scaffolding from transcript tails.
@@ -2219,6 +2232,27 @@ class AIAgent:
         independently guarded so a failure in one does not prevent the rest.
         """
         task_id = getattr(self, "session_id", None) or ""
+
+        # Replay pending JSONL fallback if state.db is now healthy
+        if task_id and not getattr(self, '_session_db_failed', True):
+            try:
+                from hermes_constants import get_hermes_home
+                fb_path = Path(get_hermes_home()) / "sessions" / f"{task_id}.pending.jsonl"
+                if fb_path.exists():
+                    with open(fb_path) as f:
+                        pending = [json.loads(line) for line in f if line.strip()]
+                    if pending and self._session_db:
+                        for msg in pending:
+                            self._session_db.append_message(
+                                session_id=task_id,
+                                role=msg.get("role", "unknown"),
+                                content=msg.get("content"),
+                            )
+                        logger.info("close: %d messages replayed for session %s from %s",
+                                    len(pending), task_id, fb_path)
+                    fb_path.unlink(missing_ok=True)
+            except Exception as e:
+                logger.warning("close: could not replay %s: %s", fb_path, e)
 
         # 1. Kill background processes for this task
         try:
