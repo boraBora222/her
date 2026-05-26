@@ -1797,6 +1797,8 @@ class GatewayRunner:
         try:
             from hermes_state import SessionDB
             self._session_db = SessionDB()
+            # Recover pending fallback files from previous unclean shutdown
+            self._recover_pending_fallbacks()
         except Exception as e:
             # WARNING (not DEBUG) so the failure appears in errors.log — matches
             # cli.py's handling of the same init path.  Users hitting NFS-mounted
@@ -3034,6 +3036,92 @@ class GatewayRunner:
             if agent is not _AGENT_PENDING_SENTINEL
         }
 
+    async def _flush_all_sessions_on_shutdown(self) -> None:
+        """Persist pending messages for every active session before shutdown.
+
+        If state.db is writable, calls agent._persist_session() normally.
+        If state.db is unavailable, writes messages to a JSONL fallback file
+        under ~/.hermes/sessions/<session_id>.pending.jsonl so no data is
+        silently lost across a gateway restart.
+        """
+        fallback_dir = Path(_hermes_home) / "sessions"
+        fallback_dir.mkdir(parents=True, exist_ok=True)
+
+        for session_key, agent_ref in list(self._running_agents.items()):
+            if agent_ref is _AGENT_PENDING_SENTINEL:
+                continue
+            try:
+                agent = agent_ref.get("agent") if isinstance(agent_ref, dict) else agent_ref
+                if not agent or not hasattr(agent, '_session_db'):
+                    continue
+                session_id = getattr(agent, 'session_id', session_key)
+                messages = getattr(agent, '_last_run_messages', []) or []
+                history = getattr(agent, '_last_conversation_history', []) or []
+
+                if (getattr(agent, '_session_db_created', False)
+                        and getattr(agent, '_session_db', None) is not None):
+                    agent._persist_session(messages, history)
+                elif messages:
+                    fallback_path = fallback_dir / f"{session_id}.pending.jsonl"
+                    with open(fallback_path, "a") as f:
+                        for msg in messages:
+                            f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+                    logger.warning(
+                        "Shutdown: %d messages for session %s saved to %s (state.db unavailable)",
+                        len(messages), session_id, fallback_path,
+                    )
+            except Exception as e:
+                logger.error("Shutdown flush failed for session %s: %s", session_key, e)
+
+    def _recover_pending_fallbacks(self) -> None:
+        """Scan pending JSONL fallback files, replay into state.db.
+
+        Called once at startup. Successfully recovered messages are written
+        to state.db and the fallback file is removed. Files that cannot be
+        replayed are kept for the next startup attempt.
+        """
+        if self._session_db is None:
+            return
+        fallback_dir = Path(_hermes_home) / "sessions"
+        if not fallback_dir.exists():
+            return
+        for path in sorted(fallback_dir.glob("*.pending.jsonl")):
+            session_id = path.stem.replace(".pending", "")
+            try:
+                with open(path) as f:
+                    messages = [json.loads(line) for line in f if line.strip()]
+                if not messages:
+                    path.unlink(missing_ok=True)
+                    continue
+                # Ensure session row exists (may be missing after degraded run)
+                try:
+                    self._session_db.create_session(session_id, 'recovered')
+                except Exception:
+                    logger.warning("Recovery: create_session failed for %s, keeping %s",
+                                   session_id, path.name)
+                    continue
+                for msg in messages:
+                    try:
+                        self._session_db.append_message(
+                            session_id=session_id,
+                            role=msg.get("role", "unknown"),
+                            content=msg.get("content"),
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Recovery: append failed for session %s, keeping %s",
+                            session_id, path.name,
+                        )
+                        break
+                else:
+                    path.unlink(missing_ok=True)
+                    logger.info(
+                        "Recovery: %d messages restored for session %s from %s",
+                        len(messages), session_id, path.name,
+                    )
+            except Exception as e:
+                logger.warning("Recovery: failed to process %s: %s", path.name, e)
+
     @staticmethod
     def _agent_has_active_subagents(running_agent: Any) -> bool:
         """Return True when *running_agent* is currently driving subagents
@@ -3519,6 +3607,26 @@ class GatewayRunner:
         """Best-effort cleanup for temporary or cached agent instances."""
         if agent is None:
             return
+        # Replay any pending JSONL fallback if state.db is now healthy
+        sid = getattr(agent, 'session_id', None)
+        if sid and not getattr(agent, '_session_db_failed', True):
+            fb_path = Path(_hermes_home) / "sessions" / f"{sid}.pending.jsonl"
+            if fb_path.exists():
+                try:
+                    with open(fb_path) as f:
+                        pending = [json.loads(line) for line in f if line.strip()]
+                    if pending and self._session_db:
+                        for msg in pending:
+                            self._session_db.append_message(
+                                session_id=sid,
+                                role=msg.get("role", "unknown"),
+                                content=msg.get("content"),
+                            )
+                        logger.info("Cleanup: %d messages replayed for session %s from %s",
+                                    len(pending), sid, fb_path)
+                    fb_path.unlink(missing_ok=True)
+                except Exception as e:
+                    logger.warning("Cleanup: could not replay %s: %s", fb_path, e)
         try:
             if hasattr(agent, "shutdown_memory_provider"):
                 # Pass the agent's own conversation transcript so memory
@@ -5892,6 +6000,11 @@ class GatewayRunner:
             await self._notify_active_sessions_of_shutdown()
             logger.info(
                 "Shutdown phase: notify_active_sessions done at +%.2fs",
+                _phase_elapsed(),
+            )
+            await self._flush_all_sessions_on_shutdown()
+            logger.info(
+                "Shutdown phase: flush_all_sessions done at +%.2fs",
                 _phase_elapsed(),
             )
 

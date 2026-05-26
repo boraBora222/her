@@ -4070,6 +4070,14 @@ def run_conversation(
     agent._drop_trailing_empty_response_scaffolding(messages)
     agent._persist_session(messages, conversation_history)
 
+    # Notify user if session DB persistence is degraded
+    if getattr(agent, '_session_db_failed', False):
+        _note = "\n\n[!] Chat history persistence is degraded — a backup is active"
+        final_response = (final_response or "") + _note
+        if not getattr(agent, '_is_gateway', False):
+            # CLI: print banner directly so it's visible even if streaming
+            print("\n[!] Chat history persistence is degraded — a backup is active\n")
+
     # ── Turn-exit diagnostic log ─────────────────────────────────────
     # Always logged at INFO so agent.log captures WHY every turn ended.
     # When the last message is a tool result (agent was mid-work), log
