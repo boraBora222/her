@@ -10882,13 +10882,15 @@ def _prepare_agent_startup(args) -> None:
             exc_info=True,
         )
     try:
-        # MCP tool discovery — no event loop running in CLI/TUI startup,
-        # so inline is safe.  Moved here from model_tools.py module scope
-        # to avoid freezing the gateway's event loop on its first message
-        # via the same lazy import path (#16856).
-        from tools.mcp_tool import discover_mcp_tools
+        # MCP tool discovery — fire-and-forget in a background daemon
+        # thread so the CLI/TUI becomes interactive immediately.
+        # Previously this blocked startup for 2-5 s while remote MCP
+        # servers connected (lazy HTTP timeouts, slow stdio startup, etc.).
+        # Moved here from model_tools.py module scope to avoid freezing
+        # the gateway's event loop on its first message (#16856).
+        from tools.mcp_tool import discover_mcp_tools_background
 
-        discover_mcp_tools()
+        discover_mcp_tools_background()
     except Exception:
         logger.debug(
             "MCP tool discovery failed at CLI startup",
