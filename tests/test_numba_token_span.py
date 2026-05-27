@@ -41,5 +41,50 @@ def test_find_token_span_uses_prepared_full_tokens() -> None:
     assert match == 900
 
 
+def test_find_token_span_ignores_stale_prepared_full_tokens(monkeypatch) -> None:
+    monkeypatch.setattr(numba_token_span, "NUMBA_TOKEN_SPAN_AVAILABLE", True)
+
+    full_tokens = list(range(900)) + [10, 11, 12]
+    stale_prepared = numba_token_span.np.asarray(full_tokens[:-5], dtype=numba_token_span.np.int64)
+    calls = []
+
+    def fake_numba(full_arr, sub_arr):
+        calls.append((len(full_arr), len(sub_arr)))
+        return len(full_arr) - len(sub_arr)
+
+    monkeypatch.setattr(numba_token_span, "_find_token_span_numba", fake_numba)
+
+    match = numba_token_span.find_token_span(
+        full_tokens,
+        [10, 11, 12],
+        prepared_full_tokens=stale_prepared,
+    )
+
+    assert match == 900
+    assert calls == [(903, 3)]
+
+
+def test_find_token_span_rejects_non_array_prepared_full_tokens(monkeypatch) -> None:
+    monkeypatch.setattr(numba_token_span, "NUMBA_TOKEN_SPAN_AVAILABLE", True)
+
+    full_tokens = list(range(900)) + [10, 11, 12]
+    calls = []
+
+    def fake_numba(full_arr, sub_arr):
+        calls.append(type(full_arr).__name__)
+        return len(full_arr) - len(sub_arr)
+
+    monkeypatch.setattr(numba_token_span, "_find_token_span_numba", fake_numba)
+
+    match = numba_token_span.find_token_span(
+        full_tokens,
+        [10, 11, 12],
+        prepared_full_tokens=full_tokens,
+    )
+
+    assert match == 900
+    assert calls == ["ndarray"]
+
+
 def test_numba_availability_flag_is_bool() -> None:
     assert isinstance(numba_token_span.NUMBA_TOKEN_SPAN_AVAILABLE, bool)
