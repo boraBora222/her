@@ -176,6 +176,9 @@ class PtyBridge:
         if self._closed or not data:
             return
         # os.write can return a short write under load; loop until drained.
+        # xterm.js sends bare CR for Enter, Ink TUI needs LF to submit.
+        if data == b"\r":
+            data = b"\n"
         view = memoryview(data)
         while view:
             try:
