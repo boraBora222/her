@@ -36,36 +36,36 @@ needs to replace the import + call site:
     platform = get_session_env("HERMES_SESSION_PLATFORM", "")
 """
 
-from contextvars import ContextVar
-from typing import Any
+from contextvars import ContextVar, Token
+from typing import Optional, cast
 
 # Sentinel to distinguish "never set in this context" from "explicitly set to empty".
 # When a contextvar holds _UNSET, we fall back to os.environ (CLI/cron compat).
 # When it holds "" (after clear_session_vars resets it), we return "" — no fallback.
-_UNSET: Any = object()
+_UNSET: object = object()
 
 # ---------------------------------------------------------------------------
 # Per-task session variables
 # ---------------------------------------------------------------------------
 
-_SESSION_PLATFORM: ContextVar = ContextVar("HERMES_SESSION_PLATFORM", default=_UNSET)
-_SESSION_CHAT_ID: ContextVar = ContextVar("HERMES_SESSION_CHAT_ID", default=_UNSET)
-_SESSION_CHAT_NAME: ContextVar = ContextVar("HERMES_SESSION_CHAT_NAME", default=_UNSET)
-_SESSION_THREAD_ID: ContextVar = ContextVar("HERMES_SESSION_THREAD_ID", default=_UNSET)
-_SESSION_USER_ID: ContextVar = ContextVar("HERMES_SESSION_USER_ID", default=_UNSET)
-_SESSION_USER_NAME: ContextVar = ContextVar("HERMES_SESSION_USER_NAME", default=_UNSET)
-_SESSION_KEY: ContextVar = ContextVar("HERMES_SESSION_KEY", default=_UNSET)
-_SESSION_ID: ContextVar = ContextVar("HERMES_SESSION_ID", default=_UNSET)
+_SESSION_PLATFORM: ContextVar[object] = ContextVar("HERMES_SESSION_PLATFORM", default=_UNSET)
+_SESSION_CHAT_ID: ContextVar[object] = ContextVar("HERMES_SESSION_CHAT_ID", default=_UNSET)
+_SESSION_CHAT_NAME: ContextVar[object] = ContextVar("HERMES_SESSION_CHAT_NAME", default=_UNSET)
+_SESSION_THREAD_ID: ContextVar[object] = ContextVar("HERMES_SESSION_THREAD_ID", default=_UNSET)
+_SESSION_USER_ID: ContextVar[object] = ContextVar("HERMES_SESSION_USER_ID", default=_UNSET)
+_SESSION_USER_NAME: ContextVar[object] = ContextVar("HERMES_SESSION_USER_NAME", default=_UNSET)
+_SESSION_KEY: ContextVar[object] = ContextVar("HERMES_SESSION_KEY", default=_UNSET)
+_SESSION_ID: ContextVar[object] = ContextVar("HERMES_SESSION_ID", default=_UNSET)
 # ID of the message that triggered the current turn. Used as a reply anchor
 # so background-process notifications stay inside the originating Telegram
 # private-chat topic (those lanes route only with thread id + reply anchor).
-_SESSION_MESSAGE_ID: ContextVar = ContextVar("HERMES_SESSION_MESSAGE_ID", default=_UNSET)
+_SESSION_MESSAGE_ID: ContextVar[object] = ContextVar("HERMES_SESSION_MESSAGE_ID", default=_UNSET)
 
 # Cron auto-delivery vars — set per-job in run_job() so concurrent jobs
 # don't clobber each other's delivery targets.
-_CRON_AUTO_DELIVER_PLATFORM: ContextVar = ContextVar("HERMES_CRON_AUTO_DELIVER_PLATFORM", default=_UNSET)
-_CRON_AUTO_DELIVER_CHAT_ID: ContextVar = ContextVar("HERMES_CRON_AUTO_DELIVER_CHAT_ID", default=_UNSET)
-_CRON_AUTO_DELIVER_THREAD_ID: ContextVar = ContextVar("HERMES_CRON_AUTO_DELIVER_THREAD_ID", default=_UNSET)
+_CRON_AUTO_DELIVER_PLATFORM: ContextVar[object] = ContextVar("HERMES_CRON_AUTO_DELIVER_PLATFORM", default=_UNSET)
+_CRON_AUTO_DELIVER_CHAT_ID: ContextVar[object] = ContextVar("HERMES_CRON_AUTO_DELIVER_CHAT_ID", default=_UNSET)
+_CRON_AUTO_DELIVER_THREAD_ID: ContextVar[object] = ContextVar("HERMES_CRON_AUTO_DELIVER_THREAD_ID", default=_UNSET)
 
 _VAR_MAP = {
     "HERMES_SESSION_PLATFORM": _SESSION_PLATFORM,
@@ -96,6 +96,42 @@ def set_current_session_id(session_id: str) -> None:
 
     os.environ["HERMES_SESSION_ID"] = session_id
     _SESSION_ID.set(session_id)
+
+
+def set_current_turn_session_key(session_key: Optional[str]) -> Token[object]:
+    """Bind the per-turn session-identity ContextVar to ``session_key``.
+
+    Accepts ``None`` (treated as empty string) so server-initiated turns can
+    pass through whatever they have without a pre-check; returns the
+    :class:`contextvars.Token` that callers MUST pass to
+    :func:`reset_current_turn_session_key` in a ``finally`` clause.
+
+    Public wrapper for the per-turn session-identity binding used by
+    server-initiated agent turns (e.g. completion-time wakeups) so
+    callers do not need to import ``_SESSION_KEY`` directly.
+
+    Mirror of the pattern at ``tools/approval.py`` for the
+    approval-session ContextVar; the public API here is intentionally
+    named with the ``turn_session_key`` suffix (and binds the
+    ``_SESSION_KEY`` ContextVar) because the two ContextVars
+    carry different concerns:
+
+    * approval-session: identifies the human/policy session that
+      approves tool calls (``tools/approval.py:_approval_session_key``).
+    * per-turn session (``_SESSION_KEY`` in this module): identifies the
+      agent turn / chat session for downstream model-resolve, stream
+      routing, and persistence.
+    """
+    return _SESSION_KEY.set(session_key or "")
+
+
+def reset_current_turn_session_key(token: Token[object]) -> None:
+    """Reset the per-turn session-identity ContextVar.
+
+    Pair with :func:`set_current_turn_session_key` in a ``finally``
+    clause.
+    """
+    _SESSION_KEY.reset(token)
 
 
 def set_session_vars(
@@ -174,6 +210,6 @@ def get_session_env(name: str, default: str = "") -> str:
     if var is not None:
         value = var.get()
         if value is not _UNSET:
-            return value
+            return cast(str, value)
     # Fall back to os.environ for CLI, cron, and test compatibility
     return os.getenv(name, default)
