@@ -3427,7 +3427,7 @@ def _resolve_chat_argv(
         _active = "default"
     if _active == "default":
         env["HERMES_HOME"] = str(_Path.home() / ".hermes")
-    else:
+    elif _active:
         _pd = _Path.home() / ".hermes" / "profiles" / _active
         if _pd.is_dir():
             env["HERMES_HOME"] = str(_pd)
