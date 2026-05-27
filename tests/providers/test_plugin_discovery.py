@@ -53,7 +53,7 @@ def test_all_34_profiles_register():
 
     profiles = list_providers()
     names = sorted(p.name for p in profiles)
-    assert len(names) == 34, f"Expected 34 profiles, got {len(names)}: {names}"
+    assert len(names) == 36, f"Expected 36 profiles, got {len(names)}: {names}"
 
     # Spot-check representative providers from different categories
     for required in (
