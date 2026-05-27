@@ -3428,8 +3428,9 @@ def _resolve_chat_argv(
     if _active == "default":
         env["HERMES_HOME"] = str(_Path.home() / ".hermes")
     elif _active:
-        _pd = _Path.home() / ".hermes" / "profiles" / _active
-        if _pd.is_dir():
+        _pd = (_Path.home() / ".hermes" / "profiles" / _active).resolve()
+        _profiles_root = (_Path.home() / ".hermes" / "profiles").resolve()
+        if _pd.is_dir() and str(_pd).startswith(str(_profiles_root) + _pd._flavour.sep):
             env["HERMES_HOME"] = str(_pd)
 
     if sidecar_url:
