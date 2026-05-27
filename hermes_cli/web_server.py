@@ -120,6 +120,7 @@ _PUBLIC_API_PATHS: frozenset = frozenset({
     "/api/model/info",
     "/api/dashboard/themes",
     "/api/dashboard/plugins",
+    "/api/active-profile",
 })
 
 
@@ -3417,6 +3418,21 @@ def _resolve_chat_argv(
             resume = latest_resume
         env["HERMES_TUI_RESUME"] = resume
 
+    # Use the sticky active profile (may differ from dashboard startup profile)
+    from pathlib import Path as _Path
+    _sticky = _Path.home() / ".hermes" / "active_profile"
+    if _sticky.exists():
+        _active = _sticky.read_text().strip()
+    else:
+        _active = "default"
+    if _active == "default":
+        env["HERMES_HOME"] = str(_Path.home() / ".hermes")
+    elif _active:
+        _pd = (_Path.home() / ".hermes" / "profiles" / _active).resolve()
+        _profiles_root = (_Path.home() / ".hermes" / "profiles").resolve()
+        if _pd.is_dir() and str(_pd).startswith(str(_profiles_root) + _pd._flavour.sep):
+            env["HERMES_HOME"] = str(_pd)
+
     if sidecar_url:
         env["HERMES_TUI_SIDECAR_URL"] = sidecar_url
 
@@ -4687,6 +4703,14 @@ def _mount_plugin_api_routes():
 
 # Mount plugin API routes before the SPA catch-all.
 _mount_plugin_api_routes()
+
+
+
+@app.get("/api/active-profile")
+async def _get_active_profile():
+    from pathlib import Path
+    p = Path.home() / ".hermes" / "active_profile"
+    return {"name": p.read_text().strip() if p.exists() else "default"}
 
 mount_spa(app)
 
