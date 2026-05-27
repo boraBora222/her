@@ -2838,6 +2838,7 @@ class AIAgent:
         self.base_url = base_url.strip().rstrip("/")
         self._client_kwargs["api_key"] = self.api_key
         self._client_kwargs["base_url"] = self.base_url
+        self._apply_client_headers_for_base_url(self.base_url)
 
         if not self._replace_primary_openai_client(reason=f"{self.provider}_credential_refresh"):
             return False
@@ -2881,6 +2882,17 @@ class AIAgent:
         self._client_kwargs["base_url"] = self.base_url
         # Nous requests should not inherit OpenRouter-only attribution headers.
         self._client_kwargs.pop("default_headers", None)
+        try:
+            from agent.request_headers import apply_configured_default_headers_to_kwargs
+
+            apply_configured_default_headers_to_kwargs(
+                self._client_kwargs,
+                provider=self.provider,
+                base_url=self.base_url,
+                model=self.model,
+            )
+        except Exception as exc:
+            logger.debug("Configured request headers were not applied: %s", exc)
 
         if not self._replace_primary_openai_client(reason="nous_credential_refresh"):
             return False
@@ -2955,10 +2967,16 @@ class AIAgent:
             pass
 
         try:
+            from agent.request_headers import configured_default_headers as _configured_default_headers
             self._anthropic_client = build_anthropic_client(
                 new_token,
                 getattr(self, "_anthropic_base_url", None),
                 timeout=get_provider_request_timeout(self.provider, self.model),
+                default_headers=_configured_default_headers(
+                    provider=self.provider,
+                    base_url=getattr(self, "_anthropic_base_url", None),
+                    model=self.model,
+                ),
             )
         except Exception as exc:
             logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc)
@@ -3015,6 +3033,17 @@ class AIAgent:
                 self._client_kwargs["default_headers"] = _ph_headers
             else:
                 self._client_kwargs.pop("default_headers", None)
+        try:
+            from agent.request_headers import apply_configured_default_headers_to_kwargs
+
+            apply_configured_default_headers_to_kwargs(
+                self._client_kwargs,
+                provider=self.provider,
+                base_url=base_url,
+                model=self.model,
+            )
+        except Exception as exc:
+            logger.debug("Configured request headers were not applied: %s", exc)
 
     def _swap_credential(self, entry) -> None:
         runtime_key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
@@ -3030,9 +3059,15 @@ class AIAgent:
 
             self._anthropic_api_key = runtime_key
             self._anthropic_base_url = runtime_base
+            from agent.request_headers import configured_default_headers as _configured_default_headers
             self._anthropic_client = build_anthropic_client(
                 runtime_key, runtime_base,
                 timeout=get_provider_request_timeout(self.provider, self.model),
+                default_headers=_configured_default_headers(
+                    provider=self.provider,
+                    base_url=runtime_base,
+                    model=self.model,
+                ),
             )
             self._is_anthropic_oauth = _is_oauth_token(runtime_key) if self.provider == "anthropic" else False
             self.api_key = runtime_key
@@ -3097,11 +3132,17 @@ class AIAgent:
             self._anthropic_client = build_anthropic_bedrock_client(region)
         else:
             from agent.anthropic_adapter import build_anthropic_client
+            from agent.request_headers import configured_default_headers as _configured_default_headers
             self._anthropic_client = build_anthropic_client(
                 self._anthropic_api_key,
                 getattr(self, "_anthropic_base_url", None),
                 timeout=get_provider_request_timeout(self.provider, self.model),
                 drop_context_1m_beta=_drop_1m,
+                default_headers=_configured_default_headers(
+                    provider=self.provider,
+                    base_url=getattr(self, "_anthropic_base_url", None),
+                    model=self.model,
+                ),
             )
 
     def _interruptible_api_call(self, api_kwargs: dict):
@@ -3150,7 +3191,44 @@ class AIAgent:
                     except Exception:
                         pass
                 self._record_streamed_assistant_text(tail)
+        # Emit boundary events before clearing stream ids so external observers
+        # (e.g. plugins mirroring the CLI) can finalize the open stream box for
+        # this segment. Visible-text and thinking are tracked separately so
+        # both get their own end signal when active.
+        try:
+            from hermes_cli.plugins import invoke_hook as _invoke_hook
+
+            visible_stream_id = getattr(self, "_active_stream_id", "") or ""
+            if visible_stream_id:
+                _invoke_hook(
+                    "on_stream_delta",
+                    session_id=getattr(self, "session_id", "") or "",
+                    platform=getattr(self, "platform", "") or "",
+                    model=getattr(self, "model", "") or "",
+                    delta_text="",
+                    content_type="text",
+                    message_so_far=getattr(self, "_current_streamed_assistant_text", "") or "",
+                    stream_id=visible_stream_id,
+                    final=True,
+                )
+            thinking_stream_id = getattr(self, "_active_thinking_id", "") or ""
+            if thinking_stream_id:
+                _invoke_hook(
+                    "on_stream_delta",
+                    session_id=getattr(self, "session_id", "") or "",
+                    platform=getattr(self, "platform", "") or "",
+                    model=getattr(self, "model", "") or "",
+                    delta_text="",
+                    content_type="thinking",
+                    message_so_far="",
+                    stream_id=thinking_stream_id,
+                    final=True,
+                )
+        except Exception:
+            logger.debug("on_stream_delta (final) hook failed", exc_info=True)
         self._current_streamed_assistant_text = ""
+        self._active_stream_id = ""
+        self._active_thinking_id = ""
 
     def _record_streamed_assistant_text(self, text: str) -> None:
         """Accumulate visible assistant text emitted through stream callbacks."""
@@ -3178,18 +3256,32 @@ class AIAgent:
 
     def _emit_interim_assistant_message(self, assistant_msg: Dict[str, Any]) -> None:
         """Surface a real mid-turn assistant commentary message to the UI layer."""
-        cb = getattr(self, "interim_assistant_callback", None)
-        if cb is None or not isinstance(assistant_msg, dict):
+        if not isinstance(assistant_msg, dict):
             return
         content = assistant_msg.get("content")
         visible = self._strip_think_blocks(content or "").strip()
         if not visible or visible == "(empty)":
             return
         already_streamed = self._interim_content_was_streamed(visible)
+        cb = getattr(self, "interim_assistant_callback", None)
+        if cb is not None:
+            try:
+                cb(visible, already_streamed=already_streamed)
+            except Exception:
+                logger.debug("interim_assistant_callback error", exc_info=True)
         try:
-            cb(visible, already_streamed=already_streamed)
+            from hermes_cli.plugins import invoke_hook as _invoke_hook
+            _invoke_hook(
+                "on_interim_assistant",
+                session_id=getattr(self, "session_id", "") or "",
+                platform=getattr(self, "platform", "") or "",
+                model=getattr(self, "model", "") or "",
+                message_text=visible,
+                already_streamed=already_streamed,
+                reason="mid_turn",
+            )
         except Exception:
-            logger.debug("interim_assistant_callback error", exc_info=True)
+            logger.debug("on_interim_assistant hook failed", exc_info=True)
 
     def _fire_stream_delta(self, text: str) -> None:
         """Fire all registered stream delta callbacks (display + TTS)."""
@@ -3242,7 +3334,26 @@ class AIAgent:
             except Exception:
                 pass
         if delivered:
+            was_first = not getattr(self, "_current_streamed_assistant_text", "")
+            if was_first or not getattr(self, "_active_stream_id", ""):
+                import uuid as _uuid
+                self._active_stream_id = _uuid.uuid4().hex
             self._record_streamed_assistant_text(text)
+            try:
+                from hermes_cli.plugins import invoke_hook as _invoke_hook
+                _invoke_hook(
+                    "on_stream_delta",
+                    session_id=getattr(self, "session_id", "") or "",
+                    platform=getattr(self, "platform", "") or "",
+                    model=getattr(self, "model", "") or "",
+                    delta_text=text,
+                    content_type="text",
+                    message_so_far=getattr(self, "_current_streamed_assistant_text", "") or "",
+                    stream_id=getattr(self, "_active_stream_id", "") or "",
+                    final=False,
+                )
+            except Exception:
+                logger.debug("on_stream_delta hook failed", exc_info=True)
 
     def _fire_reasoning_delta(self, text: str) -> None:
         """Fire reasoning callback if registered."""
@@ -3252,6 +3363,24 @@ class AIAgent:
                 cb(text)
             except Exception:
                 pass
+        try:
+            if not getattr(self, "_active_thinking_id", ""):
+                import uuid as _uuid
+                self._active_thinking_id = _uuid.uuid4().hex
+            from hermes_cli.plugins import invoke_hook as _invoke_hook
+            _invoke_hook(
+                "on_stream_delta",
+                session_id=getattr(self, "session_id", "") or "",
+                platform=getattr(self, "platform", "") or "",
+                model=getattr(self, "model", "") or "",
+                delta_text=text or "",
+                content_type="thinking",
+                message_so_far="",
+                stream_id=getattr(self, "_active_thinking_id", "") or "",
+                final=False,
+            )
+        except Exception:
+            logger.debug("on_stream_delta (thinking) hook failed", exc_info=True)
 
     def _fire_tool_gen_started(self, tool_name: str) -> None:
         """Notify display layer that the model is generating tool call arguments.
