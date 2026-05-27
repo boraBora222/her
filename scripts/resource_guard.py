@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 
 # Models that require resource guard check (size in GB)
 GUARDED_MODELS = {
-    "qwen3-coder:30b-a3b-q4_k_M":  {"ram_gb": 14, "label": "Qwen3 Coder 30B A3B"},  # q4 actual ~14GB
+    "qwen3:14b":  {"ram_gb": 14, "label": "Qwen3 Coder 30B A3B"},  # q4 actual ~14GB
     "qwen2.5-coder:32b-instruct-q4_K_M": {"ram_gb": 20, "label": "Qwen2.5 Coder 32B"},
     "qwen2.5-coder:32b-instruct-q4_K_M-96k": {"ram_gb": 20, "label": "Qwen2.5 Coder 32B 96K"},
 }
@@ -241,7 +241,7 @@ def check_requirements(model_name: str) -> Dict:
 
     if not guard_config or model_key not in GUARDED_MODELS:
         # Not a guarded model — allow but log
-        if any(k in model_name for k in ["30b", "32b"]):
+        if any(k in model_name for k in ["14b", "32b"]):
             result["warnings"].append(
                 f"Model {model_name} is 30B+ class but not in GUARDED_MODELS registry — "
                 f"treating as guarded anyway"
@@ -542,5 +542,5 @@ if __name__ == "__main__":
 
     else:
         # Default: run full check for 30B model
-        print("Running default guard check for qwen3-coder:30b-a3b...\n")
-        require_resources("qwen3-coder:30b-a3b-q4_k_M")
+        print("Running default guard check for qwen3-coder:14b-a3b...\n")
+        require_resources("qwen3:14b")

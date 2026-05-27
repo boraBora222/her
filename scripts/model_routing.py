@@ -34,15 +34,15 @@ MODELS = {
         "strengths": ["fast", "local", "cheap", "good_for_simple"],
         "max_tokens": 4096,
     },
-    "mac-ollama:qwen3-coder:30b-a3b-q4_k_M": {
+    "mac-ollama:qwen3:14b": {
         "provider": "mac-ollama",
-        "model": "qwen3-coder:30b-a3b-q4_k_M",
-        "context_length": 16384,
+        "model": "qwen3:14b:latest",
+        "context_length": 131072,
         "cost_per_1k_input": 0.0,
         "cost_per_1k_output": 0.0,
-        "latency_estimate_ms": 800,
+        "latency_estimate_ms": 400,
         "strengths": ["code_generation", "reasoning", "review", "long_context", "best_local"],
-        "max_tokens": 8192,
+        "max_tokens": 16384,
     },
     "linux-ollama:qwen3:8b": {
         "provider": "linux-ollama",
@@ -135,15 +135,15 @@ MODELS = {
         "max_tokens": 2048,
         "direct": True,  # uses kimi_client.py, NOT openrouter proxy
     },
-    "ollama-provider:qwen3-coder:30b-a3b-q4_k_M": {
+"ollama-provider:qwen3:14b": {
         "provider": "ollama-provider",
-        "model": "qwen3-coder:30b-a3b-q4_k_M",
-        "context_length": 16384,
-        "cost_per_1k_input": 0.0,  # free tier / included in subscription
+        "model": "qwen3:14b:latest",
+        "context_length": 131072,
+        "cost_per_1k_input": 0.0,
         "cost_per_1k_output": 0.0,
         "latency_estimate_ms": 2000,
-        "strengths": ["code_generation", "reasoning", "review", "cloud_backup_local_30b"],
-        "max_tokens": 8192,
+        "strengths": ["code_generation", "reasoning", "review", "cloud_backup_local_14b"],
+        "max_tokens": 16384,
     },
     "ollama-provider:llama3.1-70b": {
         "provider": "ollama-provider",
@@ -282,8 +282,8 @@ def get_task_size(user_message: str) -> str:
 
 # Preference order: local first, then cloud by capability match
 PREFERENCE_ORDER = [
-    "mac-ollama:qwen3-coder:30b-a3b-q4_k_M",
-    "ollama-provider:qwen3-coder:30b-a3b-q4_k_M",  # cloud backup for local 30B
+    "mac-ollama:qwen3:14b",
+    "ollama-provider:qwen3:14b",  # cloud backup for local 14B
     "ollama-provider:llama3.1-70b",
     "deepseek:deepseek-v4-flash",
     "deepseek:deepseek-v4-pro",
@@ -303,8 +303,8 @@ INTERNAL_PREFERENCE_ORDER = [
     "deepseek:deepseek-v4-pro",         # premium cloud deep reasoning
     "deepseek:deepseek-v4-flash",       # board member — fast cloud
     "moonshot:kimi-v1-8k",              # board member — aesthetic/creative judgment
-    "mac-ollama:qwen3-coder:30b-a3b-q4_k_M",  # local 30B coder (free, fastest turnaround)
-    "ollama-provider:qwen3-coder:30b-a3b-q4_k_M",  # cloud 30B backup
+    "mac-ollama:qwen3:14b",  # local 14B (free, fastest turnaround)
+    "ollama-provider:qwen3:14b",  # cloud 14B backup
     "ollama-provider:llama3.1-70b",     # cloud 70B generalist
     "ollama-provider:llama3.1-8b",      # cloud 8B fallback
 ]
@@ -312,13 +312,13 @@ INTERNAL_PREFERENCE_ORDER = [
 # Best model for each task category
 CATEGORY_BEST = {
     "code_generation": [
-        "mac-ollama:qwen3-coder:30b-a3b-q4_k_M",
-        "ollama-provider:qwen3-coder:30b-a3b-q4_k_M",  # cloud backup
+        "mac-ollama:qwen3:14b",
+        "ollama-provider:qwen3:14b",  # cloud backup
         "deepseek:deepseek-v4-flash",
         # 8B: trimmer only — excluded from generation routing
     ],
     "reasoning": [
-        "mac-ollama:qwen3-coder:30b-a3b-q4_k_M",
+        "mac-ollama:qwen3:14b",
         "ollama-provider:llama3.1-70b",
         "deepseek:deepseek-v4-pro",
         "x-ai:grok-4.20-reasoning",
@@ -337,8 +337,8 @@ CATEGORY_BEST = {
     ],
     "review": [
         # Best coder (free local) — first choice
-        "mac-ollama:qwen3-coder:30b-a3b-q4_k_M",
-        "ollama-provider:qwen3-coder:30b-a3b-q4_k_M",  # cloud backup
+        "mac-ollama:qwen3:14b",
+        "ollama-provider:qwen3:14b",  # cloud backup
         # Cloud coder alternatives
         "deepseek:deepseek-v4-pro",
         "ollama-provider:llama3.1-70b",
@@ -350,10 +350,10 @@ CATEGORY_BEST = {
         "openrouter:ring-2.6-1t",         # quality gate — ALWAYS LAST, mandatory
     ],
     "tool_use": [
-        "mac-ollama:qwen3-coder:30b-a3b-q4_k_M",
+        "mac-ollama:qwen3:14b",
     ],
     "general": [
-        "mac-ollama:qwen3-coder:30b-a3b-q4_k_M",
+        "mac-ollama:qwen3:14b",
         "deepseek:deepseek-v4-flash",
         # 8B: trimmer only — excluded from generation routing
     ],
@@ -367,7 +367,7 @@ REASONING_MODELS = {
     "x-ai:grok-4.20-reasoning",
     "openrouter:grok-4.3",
     "openrouter:ring-2.6-1t",
-    "mac-ollama:qwen3-coder:30b-a3b-q4_k_M",
+    "mac-ollama:qwen3:14b",
 }
 
 

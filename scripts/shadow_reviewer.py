@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SHADOW REVIEWER — qwen3-coder:30b local model review layer
+SHADOW REVIEWER — qwen3-14b local model review layer
 
 Runs asynchronously alongside the primary agent. Reviews every code change
 before merge, flags architecture drift, inconsistencies, and potential bugs.
@@ -149,7 +149,7 @@ Respond in this exact JSON format:
 # ── Ollama Client (local communication) ───────────────────────────
 
 def call_ollama_30b(prompt: str,
-                    model: str = "qwen3-coder:30b-a3b-q4_k_M",
+                    model: str = "qwen3:14b",
                     timeout: int = 30) -> Optional[str]:
     """
     Call the local 30B model via Ollama API.
@@ -212,7 +212,7 @@ class ShadowReviewer:
     _instance = None
     _lock = asyncio.Lock()
 
-    def __init__(self, model: str = "qwen3-coder:30b-a3b-q4_k_M"):
+    def __init__(self, model: str = "qwen3:14b"):
         self.model = model
         self._results: Dict[str, ReviewResult] = {}
         self._queue: asyncio.Queue = asyncio.Queue()
@@ -493,9 +493,9 @@ if __name__ == "__main__":
     print("=" * 60)
     print()
     print("Note: Full integration test requires Ollama running with")
-    print("qwen3-coder:30b-a3b-q4_k_M model loaded.")
+    print("qwen3:14b model loaded.")
     print()
     print("To test with live model:")
-    print("  1. ollama run qwen3-coder:30b")
+    print("  1. ollama run qwen3-14b")
     print("  2. python3 scripts/shadow_reviewer.py")
     print("  3. Check ~/.hermes/logs/shadow_reviewer.jsonl for results")

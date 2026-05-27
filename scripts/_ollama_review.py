@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Send auto_trim.py + test_auto_trim.py to Ollama qwen3-coder:30b for board review."""
+"""Send auto_trim.py + test_auto_trim.py to Ollama qwen3-14b for board review."""
 import json, sys, textwrap
 from pathlib import Path
 from urllib.request import urlopen, Request
 from urllib.error import URLError
 
 OLLAMA_HOST = "http://localhost:11434"
-MODEL = "qwen3-coder:30b-a3b-q4_k_M"
+MODEL = "qwen3:14b"
 
 auto_trim = Path("/Users/lumenhubai/.hermes/hermes-agent/scripts/auto_trim.py").read_text()
 test_auto_trim = Path("/Users/lumenhubai/.hermes/hermes-agent/scripts/test_auto_trim.py").read_text()
