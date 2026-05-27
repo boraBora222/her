@@ -2265,6 +2265,7 @@ def _is_payment_error(exc: Exception) -> bool:
             "payment required",
             # Daily / monthly / weekly quota exhaustion keywords
             "quota exceeded", "quota_exceeded",
+            "usage limit", "usage_limit", "usage_limit_reached",
             "too many tokens per day", "daily limit",
             "tokens per day", "daily quota",
             "resource exhausted",  # Vertex AI / gRPC quota errors
